@@ -387,6 +387,29 @@ export default function activate(ctx: PluginContext) {
         return li
       }
 
+      /** On a narrow page the tabs scroll sideways: bring the picked one fully into view. */
+      function revealTab() {
+        const on = tabs.querySelector<HTMLElement>('[aria-pressed="true"]')
+        if (!on || tabs.scrollWidth <= tabs.clientWidth)
+          return
+        const box = tabs.getBoundingClientRect()
+        const r = on.getBoundingClientRect()
+        if (r.left < box.left)
+          tabs.scrollLeft -= box.left - r.left + 8
+        else if (r.right > box.right)
+          tabs.scrollLeft += r.right - box.right + 8
+        tabEdges()
+      }
+      /** Which ends of the scrolling tabs have more past them (they fade there). */
+      function tabEdges() {
+        const more = getComputedStyle(tabs).overflowX === 'visible' ? 0 : tabs.scrollWidth - tabs.clientWidth
+        tabs.classList.toggle('is-left', more > 1 && tabs.scrollLeft > 1)
+        tabs.classList.toggle('is-right', more > 1 && tabs.scrollLeft < more - 1)
+      }
+      tabs.addEventListener('scroll', tabEdges, { passive: true })
+      const resized = typeof ResizeObserver === 'function' ? new ResizeObserver(tabEdges) : null
+      resized?.observe(tabs)
+
       /** Paste a thread's link by hand when search did not find it. */
       function pasteBox(v: LibraryVideo) {
         const wrap = document.createElement('div')
@@ -430,9 +453,11 @@ export default function activate(ctx: PluginContext) {
           b.addEventListener('click', () => {
             filter = f
             render()
+            revealTab()
           })
           return b
         }))
+        tabEdges()
 
         const toFind = filtered.filter(v => statusOf(v) === 'new')
         const matched = filtered.filter(v => matches[v.id])
@@ -485,6 +510,7 @@ export default function activate(ctx: PluginContext) {
       void loaded.then(refreshLibrary)
       return () => {
         redraw = null
+        resized?.disconnect()
         root.remove()
       }
     },

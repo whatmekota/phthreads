@@ -48,4 +48,37 @@ export const CSS = `
 .pht-small:disabled { opacity: .45; cursor: default; }
 .pht-small.is-quiet { border-color: transparent; background: none; color: var(--text-muted); }
 .pht-more { padding: 8px 12px; color: var(--text-faint); font-size: 12px; }
+
+/*
+ * Narrow: a phone, or a squeezed window. Keyed off the page's own width (a
+ * container query), not the screen's, so it holds wherever the page sits.
+ * The buttons fill the width, Find on a row of its own; the filter tabs keep
+ * each label and count on one line and scroll sideways when they don't fit.
+ */
+.pht { container: pht / inline-size; }
+@container pht (max-width: 480px) {
+  .pht-head { gap: 10px; }
+  .pht-title { min-width: 0; flex-basis: 100%; }
+  .pht-actions { flex: 1 1 100%; }
+  .pht-actions .pht-btn { flex: 1 1 0; padding: 0 10px; white-space: nowrap; }
+  .pht-actions .pht-primary { flex-basis: 100%; }
+  .pht-bar { flex-flow: column nowrap; align-items: stretch; }
+  .pht-search { width: 100%; }
+  .pht-tabs { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+  .pht-tabs::-webkit-scrollbar { display: none; }
+  .pht-tab { flex: none; white-space: nowrap; }
+  /* A fade where there are more tabs to scroll to. */
+  .pht-tabs.is-right { mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent); }
+  .pht-tabs.is-left { mask-image: linear-gradient(to left, #000 calc(100% - 32px), transparent); }
+  .pht-tabs.is-left.is-right { mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent); }
+  .pht-status:empty { display: none; }
+  .pht-name, .pht-thread { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
+  .pht-paste input { flex-basis: 100%; }
+}
+
+/* playhound's phone layout: a little more room for a finger. */
+.ph-compact .pht { padding: 12px 16px; }
+.ph-compact .pht-btn, .ph-compact .pht-search { height: 36px; }
+.ph-compact .pht-tab { height: 32px; }
+.ph-compact .pht-small, .ph-compact .pht-paste input { height: 32px; }
 `
