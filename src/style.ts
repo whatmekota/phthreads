@@ -18,8 +18,12 @@ export const CSS = `
 .pht-tabs { display: flex; gap: 2px; padding: 2px; border-radius: var(--radius-sm, 6px); background: var(--bg-850); }
 .pht-tab { height: 26px; padding: 0 10px; border: 0; border-radius: 5px; background: none; color: var(--text-muted); font: inherit; font-size: 12px; cursor: pointer; }
 .pht-tab[aria-pressed=true] { background: var(--bg-800); color: var(--text); }
-.pht-status { min-height: 18px; color: var(--text-muted); font-size: 12px; }
+.pht-progress { flex: none; height: 3px; border-radius: 99px; background: var(--bg-800); overflow: hidden; }
+.pht-progress[hidden] { display: none; }
+.pht-progress i { display: block; height: 100%; border-radius: inherit; background: var(--accent); transform-origin: 0 50%; transform: scaleX(var(--pht-done, 0)); transition: transform var(--dur, 200ms) var(--ease-out, ease-out); }
+.pht-status { display: flex; align-items: center; gap: 8px; min-height: 18px; color: var(--text-muted); font-size: 12px; }
 .pht-status.is-bad { color: var(--danger); }
+.pht-status [hidden] { display: none; }
 .pht-list { flex: 1; min-height: 0; min-width: 0; overflow-x: hidden; overflow-y: auto; margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
 .pht-row { min-width: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md, 10px); background: var(--bg-900); display: flex; flex-direction: column; gap: 6px; }
 .pht-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -48,6 +52,10 @@ export const CSS = `
 .pht-small:disabled { opacity: .45; cursor: default; }
 .pht-small.is-quiet { border-color: transparent; background: none; color: var(--text-muted); }
 .pht-more { padding: 8px 12px; color: var(--text-faint); font-size: 12px; }
+.pht-empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 32px 16px; color: var(--text-muted); font-size: 12px; text-align: center; }
+.pht-empty b { color: var(--text); font-size: 14px; font-weight: 600; }
+.pht-empty span:empty { display: none; }
+.pht-empty .pht-small { margin-top: 6px; }
 
 /*
  * Narrow: a phone, or a squeezed window. Keyed off the page's own width (a
@@ -71,7 +79,7 @@ export const CSS = `
   .pht-tabs.is-right { mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent); }
   .pht-tabs.is-left { mask-image: linear-gradient(to left, #000 calc(100% - 32px), transparent); }
   .pht-tabs.is-left.is-right { mask-image: linear-gradient(to right, transparent, #000 32px, #000 calc(100% - 32px), transparent); }
-  .pht-status:empty { display: none; }
+  .pht-status.is-empty { display: none; }
   .pht-name, .pht-thread { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
   .pht-paste input { flex-basis: 100%; }
 }

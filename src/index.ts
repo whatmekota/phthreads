@@ -51,6 +51,25 @@ interface Feats {
 }
 
 type Filter = 'all' | 'matched' | 'pick' | 'none' | 'new'
+const FILTERS: [Filter, string][] = [['all', 'All'], ['matched', 'Matched'], ['pick', 'To pick'], ['none', 'Not found'], ['new', 'Not looked up']]
+
+interface Busy {
+  label: string
+  done: number
+  total: number
+  at: number
+}
+
+const plural = (k: number, one: string, many = `${one}s`) => `${k} ${k === 1 ? one : many}`
+
+/** What is left of a long run, in words; empty while it is too early to say. */
+function timeLeft(b: Busy, now = Date.now()): string {
+  const left = b.total - b.done
+  if (b.done < 3 || left < 5)
+    return ''
+  const s = (now - b.at) / b.done * left / 1000
+  return s < 60 ? ', under a minute left' : `, about ${Math.round(s / 60)} min left`
+}
 
 const GLOBE = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.5h10v7H8l-3 2.5v-2.5H3Z"/><path d="M6 6.5h4M6 8.5h2.5"/></svg>'
 /** Rows drawn at once; the filter and the search narrow a big library down. */
@@ -68,9 +87,11 @@ export default function activate(ctx: PluginContext) {
   /** Threads the user said a video is not from ("Not this thread"): never matched to it again by a link or a search. */
   let rejected: Record<string, number[]> = {}
   let feats: Feats = { tagged: [], updates: 0 }
-  let busy: { label: string, done: number, total: number } | null = null
+  let busy: Busy | null = null
   let stopAsked = false
   let lastError: string | null = null
+  /** The forum treats playhound as signed out: the page offers the way to sign in. */
+  let signedOut = false
   let redraw: (() => void) | null = null
   // Where the page was left: playhound builds it anew each time it is shown,
   // so the tab, the search and the place in the list are kept here.
@@ -237,13 +258,21 @@ export default function activate(ctx: PluginContext) {
     await save()
   }
 
-  /** Work through videos one by one, stoppable, reporting as it goes. */
-  async function run(label: string, list: LibraryVideo[], each: (v: LibraryVideo) => Promise<void>) {
+  /**
+   * Work through videos one by one, stoppable, reporting as it goes: on the
+   * page, and as the plugin's status, which shows with the page closed.
+   * True when it got to the end (not stopped, not cut short by the forum).
+   */
+  async function run(label: string, list: LibraryVideo[], each: (v: LibraryVideo) => Promise<void>): Promise<boolean> {
     if (busy || !list.length)
-      return
+      return false
     stopAsked = false
     lastError = null
-    busy = { label, done: 0, total: list.length }
+    signedOut = false
+    let cut = false
+    busy = { label, done: 0, total: list.length, at: Date.now() }
+    const say = () => ctx.ui.status?.(busy && { text: `${busy.label} ${busy.done}/${busy.total}`, tone: 'busy' })
+    say()
     redraw?.()
     for (const v of list) {
       if (stopAsked)
@@ -254,18 +283,37 @@ export default function activate(ctx: PluginContext) {
       catch (err) {
         lastError = err instanceof Error ? err.message : String(err)
         // Signed out, the forum gone or asking to slow down: the rest would fail the same way.
-        if (err instanceof ForumError && err.kind !== 'other')
+        if (err instanceof ForumError && err.kind !== 'other') {
+          signedOut = err.kind === 'signed-out'
+          cut = true
           break
+        }
       }
       busy.done++
+      say()
       redraw?.()
     }
     busy = null
+    say()
     redraw?.()
+    // With the page closed nothing else would say why it stopped.
+    if (cut && !redraw && lastError)
+      ctx.ui.toast(lastError, { tone: 'error' })
+    return !cut && !stopAsked
+  }
+
+  async function findAll(list: LibraryVideo[]) {
+    if (!await run('Finding threads', list, find) || list.length < 2)
+      return
+    const n: Record<Filter, number> = { all: 0, matched: 0, pick: 0, none: 0, new: 0 }
+    for (const v of list)
+      n[statusOf(v)]++
+    ctx.ui.toast([`Matched ${n.matched}`, n.pick ? `${n.pick} to pick` : '', n.none ? `${n.none} not found` : ''].filter(Boolean).join(', '))
   }
 
   async function checkUpdates(list: LibraryVideo[]) {
-    await run('Checking threads', list, async (v) => {
+    let found = 0
+    const whole = await run('Checking threads', list, async (v) => {
       const m = matches[v.id]
       if (!m)
         return
@@ -274,13 +322,15 @@ export default function activate(ctx: PluginContext) {
       const changed = !!(c.added.length || c.removed.length || c.replaced.length)
       if (changed && !m.changes)
         feats.updates++
-      m.title = t.title
-      m.tags = t.tags
-      m.creator = t.creator ?? m.creator
-      m.changes = changed ? { ...c, at: Date.now() } : undefined
+      if (changed)
+        found++
+      // A new object, not a changed one: the page redraws the rows whose match is another.
+      matches[v.id] = { ...m, title: t.title, tags: t.tags, creator: t.creator ?? m.creator, changes: changed ? { ...c, at: Date.now() } : undefined }
       await save()
-      await credit(v, m.creator)
+      await credit(v, matches[v.id].creator)
     })
+    if (whole && list.length > 1)
+      ctx.ui.toast(found ? `Script files changed in ${plural(found, 'thread')}` : 'No script files changed')
   }
 
   async function applyTags(list: LibraryVideo[]) {
@@ -306,10 +356,9 @@ export default function activate(ctx: PluginContext) {
     if (n)
       await save()
     await refreshLibrary()
-    const plural = (k: number) => `${k} video${k === 1 ? '' : 's'}`
     ctx.ui.toast(n
-      ? `Tags added to ${plural(n)}${credited ? `, and creators to ${plural(credited)}` : ''}`
-      : credited ? `Creators added to ${plural(credited)}` : 'They already have the thread\'s tags')
+      ? `Tags added to ${plural(n, 'video')}${credited ? `, and creators to ${plural(credited, 'video')}` : ''}`
+      : credited ? `Creators added to ${plural(credited, 'video')}` : 'They already have the thread\'s tags')
   }
 
   ctx.ui.page({
@@ -329,22 +378,28 @@ export default function activate(ctx: PluginContext) {
           </div>
           <div class="pht-actions">
             <button type="button" class="pht-btn pht-primary" data-act="find"></button>
-            <button type="button" class="pht-btn" data-act="check"></button>
-            <button type="button" class="pht-btn" data-act="tags"></button>
+            <button type="button" class="pht-btn" data-act="check">Check for updates</button>
+            <button type="button" class="pht-btn" data-act="tags">Add their tags</button>
             <button type="button" class="pht-btn" data-act="stop" hidden>Stop</button>
           </div>
         </div>
         <div class="pht-bar">
           <input class="pht-search" type="search" placeholder="Filter by name" aria-label="Filter by name">
-          <div class="pht-tabs" role="tablist"></div>
+          <div class="pht-tabs" role="group" aria-label="Show"></div>
         </div>
-        <div class="pht-status" aria-live="polite"></div>
+        <div class="pht-progress" role="progressbar" aria-label="Progress" aria-valuemin="0" hidden><i></i></div>
+        <div class="pht-status">
+          <span class="pht-status-text" aria-live="polite"></span>
+          <button type="button" class="pht-small" data-act="signin" hidden>Sign in</button>
+        </div>
         <ul class="pht-list"></ul>`
       const $ = <T extends HTMLElement>(s: string) => root.querySelector(s) as T
       const btn = (a: string) => $<HTMLButtonElement>(`[data-act="${a}"]`)
       const tabs = $<HTMLDivElement>('.pht-tabs')
       const list = $<HTMLUListElement>('.pht-list')
       const status = $<HTMLDivElement>('.pht-status')
+      const statusText = $<HTMLSpanElement>('.pht-status-text')
+      const progress = $<HTMLDivElement>('.pht-progress')
       const search = $<HTMLInputElement>('.pht-search')
       search.value = query
 
@@ -352,6 +407,20 @@ export default function activate(ctx: PluginContext) {
       function toTop() {
         listTop = 0
         list.scrollTop = 0
+      }
+      const tabOf = new Map<Filter, HTMLButtonElement>()
+      for (const [f] of FILTERS) {
+        const b = document.createElement('button')
+        b.type = 'button'
+        b.className = 'pht-tab'
+        b.addEventListener('click', () => {
+          filter = f
+          render()
+          toTop()
+          revealTab()
+        })
+        tabOf.set(f, b)
+        tabs.append(b)
       }
 
       function link(href: string, text: string) {
@@ -381,6 +450,7 @@ export default function activate(ctx: PluginContext) {
       function row(v: LibraryVideo): HTMLLIElement {
         const li = document.createElement('li')
         li.className = 'pht-row'
+        li.dataset.id = v.id
         const top = document.createElement('div')
         top.className = 'pht-top'
         const name = document.createElement('span')
@@ -426,10 +496,14 @@ export default function activate(ctx: PluginContext) {
           if (m.changes) {
             acts.append(small('Seen', () => {
               void forum.thread(m.id).then((t) => {
-                m.files = t.files
-                m.changes = undefined
+                if (matches[v.id]?.id === m.id)
+                  matches[v.id] = { ...matches[v.id], files: t.files, changes: undefined }
+                lastError = null
                 return save()
-              }).then(() => redraw?.()).catch(() => {})
+              }).catch((err) => {
+                lastError = err instanceof Error ? err.message : String(err)
+                signedOut = err instanceof ForumError && err.kind === 'signed-out'
+              }).then(() => redraw?.())
             }))
           }
           acts.append(small('Not this thread', () => void reject(v).then(() => redraw?.()), 'pht-small is-quiet'))
@@ -502,11 +576,120 @@ export default function activate(ctx: PluginContext) {
           if (e.key === 'Enter')
             go()
         })
+        input.addEventListener('input', () => input.classList.remove('is-bad'))
         wrap.append(input, small('Use it', go), small('Search again', () => {
           delete looked[v.id]
           void run('Finding threads', [v], find)
         }, 'pht-small is-quiet'))
         return wrap
+      }
+
+      /** What stands in the list's place when it has nothing to show. */
+      function emptyBlock(q: string): HTMLLIElement {
+        const li = document.createElement('li')
+        li.className = 'pht-empty'
+        const head = document.createElement('b')
+        const text = document.createElement('span')
+        li.append(head, text)
+        if (!videos.length) {
+          head.textContent = 'No videos here yet'
+          text.textContent = 'The library is empty, or not open yet.'
+        }
+        else if (q) {
+          head.textContent = 'No videos match'
+          text.textContent = filter === 'all' ? `Nothing in the library has “${query.trim()}” in its name.` : `Nothing under ${FILTERS.find(f => f[0] === filter)![1]} has “${query.trim()}” in its name.`
+          li.append(small('Clear the search', () => {
+            query = ''
+            search.value = ''
+            render()
+            toTop()
+          }))
+        }
+        else {
+          const [title, more] = ({
+            all: ['No videos here yet', ''],
+            matched: ['Nothing matched yet', 'Find threads, and the videos whose thread is found come here.'],
+            pick: ['Nothing to pick', 'All clear: no video is waiting for you to choose its thread.'],
+            none: ['Nothing here', 'No search has come back empty.'],
+            new: ['All looked up', 'Every video has been looked up.'],
+          } satisfies Record<Filter, [string, string]>)[filter]
+          head.textContent = title
+          text.textContent = more
+        }
+        // Usable during a run too: it starts no request.
+        li.querySelector('button')?.removeAttribute('disabled')
+        return li
+      }
+
+      /**
+       * The rows now in the list, with what each was drawn from. A row whose
+       * video, match and search result are the same stays as it is, so a run
+       * redraws the one row it changed and leaves the rest alone: text being
+       * typed into a row, the focus and the place in the list all hold.
+       */
+      interface Drawn { li: HTMLLIElement, m: Match | undefined, l: Looked | undefined, face: string }
+      const drawn = new Map<string, Drawn>()
+      let extra: HTMLLIElement | null = null
+      let extraKey = ''
+      let drawnBusy = false
+      const faceOf = (v: LibraryVideo) => `${v.title}\n${v.path}\n${v.tags?.join(',') ?? ''}\n${canTag()}`
+
+      function renderList(filtered: LibraryVideo[], q: string) {
+        const rows = filtered.slice(0, MAX_ROWS)
+        const keep = new Set(rows.map(v => v.id))
+        for (const [id, d] of drawn) {
+          if (!keep.has(id)) {
+            d.li.remove()
+            drawn.delete(id)
+          }
+        }
+        // The line under the rows: how many more there are, or why there are none.
+        const key = !rows.length ? `empty|${videos.length}|${filter}|${q}` : filtered.length > MAX_ROWS ? `more|${filtered.length}` : ''
+        if (key !== extraKey) {
+          extra?.remove()
+          extra = null
+          extraKey = key
+          if (!rows.length) {
+            extra = emptyBlock(q)
+          }
+          else if (key) {
+            extra = document.createElement('li')
+            extra.className = 'pht-more'
+            extra.textContent = `${filtered.length - MAX_ROWS} more: narrow it down with the filter.`
+          }
+          if (extra)
+            list.append(extra)
+        }
+        let at = list.firstElementChild
+        for (const v of rows) {
+          const m = matches[v.id]
+          const l = looked[v.id]
+          const face = faceOf(v)
+          const was = drawn.get(v.id)
+          let li: HTMLLIElement
+          if (was && was.m === m && was.l === l && was.face === face) {
+            li = was.li
+          }
+          else {
+            li = row(v)
+            drawn.set(v.id, { li, m, l, face })
+            if (was) {
+              if (at === was.li)
+                at = was.li.nextElementSibling
+              was.li.remove()
+            }
+          }
+          if (li === at)
+            at = at.nextElementSibling
+          else
+            list.insertBefore(li, at)
+        }
+        // A run started or ended: the rows' buttons follow, where they stand.
+        if (drawnBusy !== !!busy) {
+          drawnBusy = !!busy
+          for (const d of drawn.values())
+            d.li.querySelectorAll('button').forEach(b => (b.disabled = drawnBusy))
+        }
       }
 
       function render() {
@@ -516,60 +699,59 @@ export default function activate(ctx: PluginContext) {
         const q = query.trim().toLowerCase()
         const filtered = videos.filter(v => (filter === 'all' || statusOf(v) === filter) && (!q || v.title.toLowerCase().includes(q)))
         shown = filtered
-        const LABELS: [Filter, string][] = [['all', 'All'], ['matched', 'Matched'], ['pick', 'To pick'], ['none', 'Not found'], ['new', 'Not looked up']]
-        tabs.replaceChildren(...LABELS.map(([f, label]) => {
-          const b = document.createElement('button')
-          b.type = 'button'
-          b.className = 'pht-tab'
-          b.setAttribute('aria-pressed', String(filter === f))
-          b.textContent = `${label} ${counts[f]}`
-          b.addEventListener('click', () => {
-            filter = f
-            render()
-            toTop()
-            revealTab()
-          })
-          return b
-        }))
+        for (const [f, label] of FILTERS) {
+          const b = tabOf.get(f)!
+          const text = `${label} ${counts[f]}`
+          if (b.textContent !== text)
+            b.textContent = text
+          const on = String(filter === f)
+          if (b.getAttribute('aria-pressed') !== on)
+            b.setAttribute('aria-pressed', on)
+        }
         tabEdges()
 
         const toFind = filtered.filter(v => statusOf(v) === 'new')
         const matched = filtered.filter(v => matches[v.id])
         const find = btn('find')
-        find.textContent = toFind.length ? `Find threads for ${toFind.length}` : 'Find threads'
+        const findText = toFind.length ? `Find threads for ${toFind.length}` : 'Find threads'
+        if (find.textContent !== findText)
+          find.textContent = findText
         find.disabled = !!busy || !toFind.length
-        const check = btn('check')
-        check.textContent = 'Check for updates'
-        check.disabled = !!busy || !matched.length
+        btn('check').disabled = !!busy || !matched.length
         const tags = btn('tags')
-        tags.textContent = 'Add their tags'
         tags.hidden = !canTag()
         tags.disabled = !!busy || !matched.some(v => threadTags(matches[v.id].tags).some(t => !v.tags?.includes(t)))
         btn('stop').hidden = !busy
 
-        status.textContent = busy
-          ? `${busy.label}: ${busy.done} of ${busy.total}${stopAsked ? ' (stopping)' : ''}`
-          : lastError ?? (videos.length ? '' : 'The library is empty, or not open yet.')
+        const text = busy
+          ? `${busy.label}: ${busy.done} of ${busy.total}${stopAsked ? ' (stopping)' : timeLeft(busy)}`
+          : lastError ?? ''
+        if (statusText.textContent !== text)
+          statusText.textContent = text
         status.classList.toggle('is-bad', !busy && !!lastError)
-
-        list.replaceChildren(...filtered.slice(0, MAX_ROWS).map(row))
-        if (filtered.length > MAX_ROWS) {
-          const more = document.createElement('li')
-          more.className = 'pht-more'
-          more.textContent = `${filtered.length - MAX_ROWS} more: narrow it down with the filter.`
-          list.append(more)
+        status.classList.toggle('is-empty', !text)
+        btn('signin').hidden = !!busy || !signedOut || !lastError
+        progress.hidden = !busy
+        if (busy) {
+          progress.style.setProperty('--pht-done', String(busy.done / busy.total))
+          progress.setAttribute('aria-valuemax', String(busy.total))
+          progress.setAttribute('aria-valuenow', String(busy.done))
         }
+
+        renderList(filtered, q)
       }
       redraw = render
 
       root.addEventListener('click', (e) => {
         const act = (e.target as HTMLElement).closest<HTMLElement>('[data-act]')?.dataset.act
         if (act === 'find')
-          void run('Finding threads', shown.filter(v => statusOf(v) === 'new'), find)
+          void findAll(shown.filter(v => statusOf(v) === 'new'))
         else if (act === 'check')
           void checkUpdates(shown.filter(v => matches[v.id]))
         else if (act === 'tags')
           void applyTags(shown.filter(v => matches[v.id]))
+        else if (act === 'signin')
+          ctx.ui.showStage?.('eroscripts')
         else if (act === 'stop') {
           stopAsked = true
           render()
