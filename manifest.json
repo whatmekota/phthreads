@@ -1,7 +1,7 @@
 {
   "id": "phthreads",
   "name": "Threads",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Finds the EroScripts threads of your library's videos: their tags, and whether a script was updated since.",
   "author": "whatmekota",
   "main": "index.js",
