@@ -66,6 +66,11 @@ export default function activate(ctx: PluginContext) {
   let stopAsked = false
   let lastError: string | null = null
   let redraw: (() => void) | null = null
+  // Where the page was left: playhound builds it anew each time it is shown,
+  // so the tab, the search and the place in the list are kept here.
+  let filter: Filter = 'all'
+  let query = ''
+  let listTop = 0
 
   const loaded = (async () => {
     try {
@@ -249,8 +254,6 @@ export default function activate(ctx: PluginContext) {
       const root = document.createElement('div')
       root.className = 'pht'
       el.append(root)
-      let filter: Filter = 'all'
-      let query = ''
       let shown: LibraryVideo[] = []
 
       root.innerHTML = `
@@ -277,6 +280,14 @@ export default function activate(ctx: PluginContext) {
       const tabs = $<HTMLDivElement>('.pht-tabs')
       const list = $<HTMLUListElement>('.pht-list')
       const status = $<HTMLDivElement>('.pht-status')
+      const search = $<HTMLInputElement>('.pht-search')
+      search.value = query
+
+      /** Another tab or other words to search: the list starts from its top. */
+      function toTop() {
+        listTop = 0
+        list.scrollTop = 0
+      }
 
       function link(href: string, text: string) {
         const a = document.createElement('a')
@@ -453,6 +464,7 @@ export default function activate(ctx: PluginContext) {
           b.addEventListener('click', () => {
             filter = f
             render()
+            toTop()
             revealTab()
           })
           return b
@@ -501,15 +513,35 @@ export default function activate(ctx: PluginContext) {
           render()
         }
       })
-      $<HTMLInputElement>('.pht-search').addEventListener('input', (e) => {
-        query = (e.target as HTMLInputElement).value
+      search.addEventListener('input', () => {
+        query = search.value
         render()
+        toTop()
       })
 
       render()
+      // Back where the list was left. The videos are still here from the last
+      // visit, so its rows are already drawn; the place is noted as it scrolls
+      // from here on.
+      const top = listTop
+      if (top)
+        list.scrollTop = top
+      list.addEventListener('scroll', () => {
+        listTop = list.scrollTop
+      }, { passive: true })
+      // Once more a frame later, should the page not have had its size yet.
+      const again = top && typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame(() => {
+            if (listTop === top && list.scrollTop < top - 1)
+              list.scrollTop = top
+          })
+        : 0
+      revealTab()
       void loaded.then(refreshLibrary)
       return () => {
         redraw = null
+        if (again)
+          cancelAnimationFrame(again)
         resized?.disconnect()
         root.remove()
       }
