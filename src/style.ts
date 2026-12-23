@@ -11,7 +11,7 @@ export const CSS = `
 .pht-btn:hover:not(:disabled) { border-color: var(--border-strong); }
 .pht-btn:disabled { opacity: .45; cursor: default; }
 .pht-btn[hidden] { display: none; }
-.pht-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.pht-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-contrast, #fff); }
 .pht-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .pht-search { width: 240px; height: 30px; padding: 0 12px; border-radius: 99px; border: 1px solid var(--border); background: var(--bg-850); color: var(--text); font: inherit; }
 .pht-search:focus { outline: none; border-color: var(--accent); }
