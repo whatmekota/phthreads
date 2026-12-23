@@ -4,6 +4,7 @@ import type { LibraryVideo, PluginContext } from './types'
 import { createTrophies } from './achievements'
 import { createForum, ForumError } from './forum'
 import { fileChanges, rank, searchQueries, threadTags, threadUrl, topicIdOf } from './match'
+import { withKit } from './kit'
 import { CSS } from './style'
 
 /**
@@ -76,7 +77,7 @@ const GLOBE = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" strok
 const MAX_ROWS = 300
 
 export default function activate(ctx: PluginContext) {
-  ctx.ui.style(CSS)
+  ctx.ui.style(withKit(CSS))
   const forum = createForum(ctx)
   /** playhound before 2.1.1 has no library.tag / setSource / info. */
   const canTag = () => typeof ctx.library.tag === 'function'
@@ -373,24 +374,24 @@ export default function activate(ctx: PluginContext) {
       root.innerHTML = `
         <div class="pht-head">
           <div class="pht-title">
-            <b>EroScripts threads</b>
+            <b class="ph-page-title">EroScripts threads</b>
             <span class="pht-sub">Finds the thread each video came from: its tags, and whether a script changed since. One request at a time, only when you ask.</span>
           </div>
           <div class="pht-actions">
-            <button type="button" class="pht-btn pht-primary" data-act="find"></button>
-            <button type="button" class="pht-btn" data-act="check">Check for updates</button>
-            <button type="button" class="pht-btn" data-act="tags">Add their tags</button>
-            <button type="button" class="pht-btn" data-act="stop" hidden>Stop</button>
+            <button type="button" class="ph-btn is-primary pht-btn pht-primary" data-act="find"></button>
+            <button type="button" class="ph-btn pht-btn" data-act="check">Check for updates</button>
+            <button type="button" class="ph-btn pht-btn" data-act="tags">Add their tags</button>
+            <button type="button" class="ph-btn pht-btn" data-act="stop" hidden>Stop</button>
           </div>
         </div>
         <div class="pht-bar">
-          <input class="pht-search" type="search" placeholder="Filter by name" aria-label="Filter by name">
-          <div class="pht-tabs" role="group" aria-label="Show"></div>
+          <input class="ph-input pht-search" type="search" placeholder="Filter by name" aria-label="Filter by name">
+          <div class="ph-seg pht-tabs" role="group" aria-label="Show"></div>
         </div>
-        <div class="pht-progress" role="progressbar" aria-label="Progress" aria-valuemin="0" hidden><i></i></div>
+        <div class="ph-progress pht-progress" role="progressbar" aria-label="Progress" aria-valuemin="0" hidden><i></i></div>
         <div class="pht-status">
           <span class="pht-status-text" aria-live="polite"></span>
-          <button type="button" class="pht-small" data-act="signin" hidden>Sign in</button>
+          <button type="button" class="ph-btn is-sm pht-small" data-act="signin" hidden>Sign in</button>
         </div>
         <ul class="pht-list"></ul>`
       const $ = <T extends HTMLElement>(s: string) => root.querySelector(s) as T
@@ -400,6 +401,7 @@ export default function activate(ctx: PluginContext) {
       const status = $<HTMLDivElement>('.pht-status')
       const statusText = $<HTMLSpanElement>('.pht-status-text')
       const progress = $<HTMLDivElement>('.pht-progress')
+      const bar = progress.firstElementChild as HTMLElement
       const search = $<HTMLInputElement>('.pht-search')
       search.value = query
 
@@ -428,6 +430,7 @@ export default function activate(ctx: PluginContext) {
         a.href = href
         a.target = '_blank'
         a.rel = 'noreferrer'
+        a.className = 'ph-link'
         a.textContent = text
         return a
       }
@@ -437,10 +440,17 @@ export default function activate(ctx: PluginContext) {
         s.textContent = text
         return s
       }
-      function small(text: string, onClick: () => void, cls = 'pht-small') {
+      /** A state pill (the kit's), in a tone: ok, warn, or none. */
+      function pill(text: string, tone = '') {
+        const s = chip(text, 'ph-pill pht-pill')
+        if (tone)
+          s.dataset.tone = tone
+        return s
+      }
+      function small(text: string, onClick: () => void, quiet = false) {
         const b = document.createElement('button')
         b.type = 'button'
-        b.className = cls
+        b.className = quiet ? 'ph-btn is-sm is-ghost pht-small' : 'ph-btn is-sm pht-small'
         b.textContent = text
         b.disabled = !!busy
         b.addEventListener('click', onClick)
@@ -449,7 +459,7 @@ export default function activate(ctx: PluginContext) {
 
       function row(v: LibraryVideo): HTMLLIElement {
         const li = document.createElement('li')
-        li.className = 'pht-row'
+        li.className = 'ph-card pht-row'
         li.dataset.id = v.id
         const top = document.createElement('div')
         top.className = 'pht-top'
@@ -463,9 +473,9 @@ export default function activate(ctx: PluginContext) {
         const body = document.createElement('div')
         body.className = 'pht-body'
         if (m) {
-          top.append(chip(m.how === 'link' ? 'linked' : 'matched', 'pht-pill is-ok'))
+          top.append(pill(m.how === 'link' ? 'linked' : 'matched', 'ok'))
           if (m.changes)
-            top.append(chip('updated', 'pht-pill is-warn'))
+            top.append(pill('updated', 'warn'))
           const line = document.createElement('div')
           line.className = 'pht-thread'
           line.append(link(threadUrl(m), m.title))
@@ -487,7 +497,9 @@ export default function activate(ctx: PluginContext) {
               c.replaced.length ? `re-uploaded: ${c.replaced.join(', ')}` : '',
               c.removed.length ? `gone: ${c.removed.join(', ')}` : '',
             ].filter(Boolean)
-            body.append(chip(`Script files changed since it was matched. ${parts.join('; ')}`, 'pht-note'))
+            const note = chip(`Script files changed since it was matched. ${parts.join('; ')}`, 'ph-note pht-note')
+            note.dataset.tone = 'warn'
+            body.append(note)
           }
           const acts = document.createElement('div')
           acts.className = 'pht-row-acts'
@@ -506,11 +518,11 @@ export default function activate(ctx: PluginContext) {
               }).then(() => redraw?.())
             }))
           }
-          acts.append(small('Not this thread', () => void reject(v).then(() => redraw?.()), 'pht-small is-quiet'))
+          acts.append(small('Not this thread', () => void reject(v).then(() => redraw?.()), true))
           body.append(acts)
         }
         else if (l && l.candidates.length) {
-          top.append(chip('pick one', 'pht-pill is-warn'))
+          top.append(pill('pick one', 'warn'))
           for (const c of l.candidates) {
             const line = document.createElement('div')
             line.className = 'pht-cand'
@@ -521,7 +533,7 @@ export default function activate(ctx: PluginContext) {
           body.append(pasteBox(v))
         }
         else if (l) {
-          top.append(chip('not found', 'pht-pill'))
+          top.append(pill('not found'))
           body.append(pasteBox(v))
         }
         else {
@@ -562,6 +574,7 @@ export default function activate(ctx: PluginContext) {
         const wrap = document.createElement('div')
         wrap.className = 'pht-paste'
         const input = document.createElement('input')
+        input.className = 'ph-input'
         input.placeholder = 'Paste the thread\'s link'
         input.setAttribute('aria-label', 'Thread link')
         const go = () => {
@@ -580,14 +593,14 @@ export default function activate(ctx: PluginContext) {
         wrap.append(input, small('Use it', go), small('Search again', () => {
           delete looked[v.id]
           void run('Finding threads', [v], find)
-        }, 'pht-small is-quiet'))
+        }, true))
         return wrap
       }
 
       /** What stands in the list's place when it has nothing to show. */
       function emptyBlock(q: string): HTMLLIElement {
         const li = document.createElement('li')
-        li.className = 'pht-empty'
+        li.className = 'ph-empty pht-empty'
         const head = document.createElement('b')
         const text = document.createElement('span')
         li.append(head, text)
@@ -733,7 +746,7 @@ export default function activate(ctx: PluginContext) {
         btn('signin').hidden = !!busy || !signedOut || !lastError
         progress.hidden = !busy
         if (busy) {
-          progress.style.setProperty('--pht-done', String(busy.done / busy.total))
+          bar.style.width = `${Math.round(busy.done / busy.total * 1000) / 10}%`
           progress.setAttribute('aria-valuemax', String(busy.total))
           progress.setAttribute('aria-valuenow', String(busy.done))
         }
