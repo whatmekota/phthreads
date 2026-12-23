@@ -142,4 +142,118 @@ describe('Threads on a fake playhound', () => {
       p.leave()
     })
   })
+
+  describe('"Not this thread"', () => {
+    it('takes its link off the video, and Find does not come back with the same thread', async () => {
+      const f = fakeCtx({ videos: [LIBRARY[0]], topics: FORUM })
+      const p = open(f)
+      await until('the library', () => p.names().length === 1)
+      p.press(p.rowOf('Alpha Sunrise'), 'Find')
+      await p.idle()
+      assert.deepEqual(p.pills('Alpha Sunrise'), ['matched'])
+      assert.equal(f.video('alpha.mp4').url, URL_OF('alpha-sunrise', 111))
+      assert.equal(f.video('alpha.mp4').creator, 'Scripter')
+
+      p.press(p.rowOf('Alpha Sunrise'), 'Not this thread')
+      await until('the match to go', () => p.pills('Alpha Sunrise').length === 0)
+      await until('the link to go', () => f.video('alpha.mp4').url === null)
+      assert.deepEqual(f.sources.at(-1), ['alpha.mp4', null])
+      assert.equal(f.video('alpha.mp4').creator, null)
+      assert.deepEqual(f.store.get('rejected'), { 'alpha.mp4': [111] })
+      assert.deepEqual(f.store.get('matches'), {})
+
+      // The next Find searches, is offered the same thread, and passes it by.
+      f.asked.length = 0
+      p.press(p.rowOf('Alpha Sunrise'), 'Find')
+      await p.idle()
+      assert.deepEqual(p.pills('Alpha Sunrise'), ['not found'])
+      assert.ok(f.asked.some(a => a.startsWith('/search.json')))
+      assert.ok(!f.asked.includes('/t/111.json'), f.asked.join(' '))
+      assert.equal(f.video('alpha.mp4').url, null)
+      p.leave()
+    })
+
+    it('holds after a restart, and for a link an older version left behind', async () => {
+      // 0.3.1 removed the match but left the link it had written on the video.
+      const f = fakeCtx({ videos: [{ ...LIBRARY[0], url: URL_OF('alpha-sunrise', 111) }], topics: FORUM })
+      let p = open(f)
+      await until('the library', () => p.names().length === 1)
+      p.press(p.rowOf('Alpha Sunrise'), 'Find')
+      await p.idle()
+      assert.deepEqual(p.pills('Alpha Sunrise'), ['linked'])
+      p.press(p.rowOf('Alpha Sunrise'), 'Not this thread')
+      await until('the link to go', () => f.video('alpha.mp4').url === null)
+      p.leave()
+
+      // playhound started again: the same storage, a new plugin.
+      const again = fakeCtx({ videos: f.videos, topics: FORUM, store: Object.fromEntries(f.store) })
+      p = open(again)
+      await until('the library', () => p.names().length === 1)
+      p.press(p.el, 'Find threads for 1')
+      await p.idle()
+      assert.deepEqual(p.pills('Alpha Sunrise'), ['not found'])
+      assert.equal(again.sources.length, 0)
+      p.leave()
+    })
+
+    it('does not link again a thread the script itself names', async () => {
+      const f = fakeCtx({ videos: [{ ...LIBRARY[1], scriptUrl: URL_OF('beta-harbour', 222) }], topics: FORUM })
+      const p = open(f)
+      await until('the library', () => p.names().length === 1)
+      p.press(p.rowOf('Beta Harbour'), 'Find')
+      await p.idle()
+      assert.deepEqual(p.pills('Beta Harbour'), ['linked'])
+      p.press(p.rowOf('Beta Harbour'), 'Not this thread')
+      await until('the match to go', () => p.pills('Beta Harbour').length === 0)
+      p.press(p.rowOf('Beta Harbour'), 'Find')
+      await p.idle()
+      assert.deepEqual(p.pills('Beta Harbour'), ['not found'])
+      p.leave()
+    })
+
+    it('puts back the link the video had before, and leaves alone one changed by hand since', async () => {
+      const own = 'https://example.com/watch/alpha'
+      const f = fakeCtx({ videos: [{ ...LIBRARY[0], url: own, creator: 'Someone' }, LIBRARY[1]], topics: FORUM })
+      const p = open(f)
+      await until('the library', () => p.names().length === 2)
+      p.press(p.el, 'Find threads for 2')
+      await p.idle()
+      assert.equal(f.video('alpha.mp4').url, URL_OF('alpha-sunrise', 111))
+      assert.equal(f.video('beta.mp4').url, URL_OF('beta-harbour', 222))
+
+      p.press(p.rowOf('Alpha Sunrise'), 'Not this thread')
+      await until('the old link back', () => f.video('alpha.mp4').url === own)
+      // A creator the match did not give stays.
+      assert.equal(f.video('alpha.mp4').creator, 'Someone')
+
+      // The user gave Beta another link in its info meanwhile.
+      f.video('beta.mp4').url = 'https://example.com/beta'
+      const calls = f.sources.length
+      p.press(p.rowOf('Beta Harbour'), 'Not this thread')
+      await until('the match to go', () => p.pills('Beta Harbour').length === 0)
+      await tick()
+      assert.equal(f.sources.length, calls)
+      assert.equal(f.video('beta.mp4').url, 'https://example.com/beta')
+      p.leave()
+    })
+
+    it('gives way when the thread is pasted by hand after all', async () => {
+      const f = fakeCtx({ videos: [LIBRARY[0]], topics: FORUM })
+      const p = open(f)
+      await until('the library', () => p.names().length === 1)
+      p.press(p.rowOf('Alpha Sunrise'), 'Find')
+      await p.idle()
+      p.press(p.rowOf('Alpha Sunrise'), 'Not this thread')
+      await until('the match to go', () => p.pills('Alpha Sunrise').length === 0)
+      p.press(p.rowOf('Alpha Sunrise'), 'Find')
+      await p.idle()
+      p.type(p.rowOf('Alpha Sunrise').querySelector('input')!, URL_OF('alpha-sunrise', 111))
+      p.press(p.rowOf('Alpha Sunrise'), 'Use it')
+      await p.idle()
+      assert.deepEqual(p.pills('Alpha Sunrise'), ['matched'])
+      assert.equal(f.video('alpha.mp4').url, URL_OF('alpha-sunrise', 111))
+      assert.deepEqual(f.store.get('rejected'), {})
+      p.leave()
+    })
+  })
 })

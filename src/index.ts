@@ -31,6 +31,10 @@ interface Match {
   at: number
   /** What changed since `files`, from the last check. */
   changes?: { added: string[], removed: string[], replaced: string[], at: number }
+  /** The link the video had before the match put the thread's in its place (not a forum thread): "Not this thread" puts it back. */
+  was?: string
+  /** The match gave the video its creator: "Not this thread" takes the name back. */
+  credited?: boolean
 }
 
 interface Looked {
@@ -61,6 +65,8 @@ export default function activate(ctx: PluginContext) {
   let videos: LibraryVideo[] = []
   let matches: Record<string, Match> = {}
   let looked: Record<string, Looked> = {}
+  /** Threads the user said a video is not from ("Not this thread"): never matched to it again by a link or a search. */
+  let rejected: Record<string, number[]> = {}
   let feats: Feats = { tagged: [], updates: 0 }
   let busy: { label: string, done: number, total: number } | null = null
   let stopAsked = false
@@ -76,6 +82,12 @@ export default function activate(ctx: PluginContext) {
     try {
       matches = (await ctx.storage.get<Record<string, Match>>('matches')) ?? {}
       looked = (await ctx.storage.get<Record<string, Looked>>('looked')) ?? {}
+      const r = await ctx.storage.get<Record<string, unknown>>('rejected')
+      for (const [id, ids] of Object.entries(r && typeof r === 'object' ? r : {})) {
+        const list = Array.isArray(ids) ? ids.filter((n): n is number => Number.isInteger(n)) : []
+        if (list.length)
+          rejected[id] = list
+      }
       const f = await ctx.storage.get<Partial<Feats>>('feats')
       feats = {
         tagged: Array.isArray(f?.tagged) ? f.tagged.filter(id => typeof id === 'string') : [],
@@ -110,8 +122,13 @@ export default function activate(ctx: PluginContext) {
 
   const save = () => {
     syncTrophies()
-    return Promise.all([ctx.storage.set('matches', matches), ctx.storage.set('looked', looked), ctx.storage.set('feats', feats)]).catch(() => {})
+    return Promise.all([ctx.storage.set('matches', matches), ctx.storage.set('looked', looked), ctx.storage.set('rejected', rejected), ctx.storage.set('feats', feats)]).catch(() => {})
   }
+
+  const isRejected = (videoId: string, topicId: number) => rejected[videoId]?.includes(topicId) ?? false
+  const videoInfo = (v: LibraryVideo) => ctx.library.info ? ctx.library.info(v.id).catch(() => null) : Promise.resolve(null)
+  /** The link a video has now. The list's copy is from when it was read, so its info is asked first. */
+  const sourceOf = (v: LibraryVideo, info: Awaited<ReturnType<typeof videoInfo>>) => info ? info.sourceUrl : v.sourceUrl
 
   function statusOf(v: LibraryVideo): Filter {
     if (matches[v.id])
@@ -130,15 +147,37 @@ export default function activate(ctx: PluginContext) {
   async function giveCreator(v: LibraryVideo, creator: string | undefined) {
     if (!creator || typeof ctx.library.setCreator !== 'function')
       return false
-    const info = ctx.library.info ? await ctx.library.info(v.id).catch(() => null) : null
+    const info = await videoInfo(v)
     if (!info || info.creator)
       return false
     return ctx.library.setCreator(v.id, creator).catch(() => false)
   }
 
+  /** The creator given, and noted on the match so it can be taken back. */
+  async function credit(v: LibraryVideo, creator: string | undefined) {
+    const gave = await giveCreator(v, creator)
+    const m = matches[v.id]
+    if (gave && m && !m.credited) {
+      matches[v.id] = { ...m, credited: true }
+      await save()
+    }
+    return gave
+  }
+
   async function setMatch(v: LibraryVideo, t: Thread, how: Match['how']) {
-    matches[v.id] = { id: t.id, slug: t.slug, title: t.title, tags: t.tags, files: t.files, creator: t.creator ?? undefined, how, at: Date.now() }
+    const before = how === 'link' ? null : sourceOf(v, await videoInfo(v))
+    const m: Match = { id: t.id, slug: t.slug, title: t.title, tags: t.tags, files: t.files, creator: t.creator ?? undefined, how, at: Date.now() }
+    // A link of another kind (the video's own page, say) gives way to the thread's; kept, to put back.
+    if (before && topicIdOf(before) === null)
+      m.was = before
+    matches[v.id] = m
     delete looked[v.id]
+    // Picked or pasted by hand after all: no longer "not this thread".
+    if (isRejected(v.id, t.id)) {
+      rejected[v.id] = rejected[v.id].filter(id => id !== t.id)
+      if (!rejected[v.id].length)
+        delete rejected[v.id]
+    }
     await save()
     // Kept with the video too, so playhound shows where it came from and the
     // next look is free. Older playhound has no setSource: skip it.
@@ -146,20 +185,46 @@ export default function activate(ctx: PluginContext) {
       await ctx.library.setSource?.(v.id, threadUrl(t))
     }
     catch {}
-    await giveCreator(v, t.creator ?? undefined)
+    await credit(v, t.creator ?? undefined)
+  }
+
+  /**
+   * "Not this thread": the match goes, the thread is never matched to this
+   * video again unless picked by hand, and what the match left on the video
+   * goes with it: the link to the thread (playhound reads it to say a thread
+   * is in the library, and the next Find would read it too) and the creator.
+   */
+  async function reject(v: LibraryVideo) {
+    const m = matches[v.id]
+    if (!m)
+      return
+    delete matches[v.id]
+    if (!isRejected(v.id, m.id))
+      rejected[v.id] = [...(rejected[v.id] ?? []), m.id]
+    await save()
+    try {
+      const info = await videoInfo(v)
+      // Only while the video's link still names this thread: one changed by hand since is left alone.
+      if (ctx.library.setSource && topicIdOf(sourceOf(v, info)) === m.id)
+        await ctx.library.setSource(v.id, m.was ?? null)
+      if (m.credited && m.creator && info?.creator === m.creator && typeof ctx.library.setCreator === 'function')
+        await ctx.library.setCreator(v.id, null)
+    }
+    catch (err) {
+      ctx.log('could not take the thread\'s link off the video', err)
+    }
   }
 
   /** Match one video: its own link first, else a search. Throws ForumError. */
   async function find(v: LibraryVideo) {
-    const info = ctx.library.info ? await ctx.library.info(v.id).catch(() => null) : null
-    const linked = topicIdOf(info?.sourceUrl ?? v.sourceUrl)
-    if (linked) {
+    const linked = topicIdOf(sourceOf(v, await videoInfo(v)))
+    if (linked && !isRejected(v.id, linked)) {
       await setMatch(v, await forum.thread(linked), 'link')
       return
     }
     let hits: Awaited<ReturnType<typeof forum.search>> = []
     for (const q of searchQueries(v.title)) {
-      hits = await forum.search(q)
+      hits = (await forum.search(q)).filter(h => !isRejected(v.id, h.id))
       if (hits.length)
         break
     }
@@ -212,9 +277,9 @@ export default function activate(ctx: PluginContext) {
       m.title = t.title
       m.tags = t.tags
       m.creator = t.creator ?? m.creator
-      await giveCreator(v, m.creator)
       m.changes = changed ? { ...c, at: Date.now() } : undefined
       await save()
+      await credit(v, m.creator)
     })
   }
 
@@ -228,7 +293,7 @@ export default function activate(ctx: PluginContext) {
       if (!m)
         continue
       // Matched before 0.3.0 kept no creator: their videos get one at the next check.
-      if (await giveCreator(v, m.creator))
+      if (await credit(v, m.creator))
         credited++
       const add = threadTags(m.tags).filter(t => !v.tags?.includes(t))
       if (add.length) {
@@ -367,10 +432,7 @@ export default function activate(ctx: PluginContext) {
               }).then(() => redraw?.()).catch(() => {})
             }))
           }
-          acts.append(small('Not this thread', () => {
-            delete matches[v.id]
-            void save().then(() => redraw?.())
-          }, 'pht-small is-quiet'))
+          acts.append(small('Not this thread', () => void reject(v).then(() => redraw?.()), 'pht-small is-quiet'))
           body.append(acts)
         }
         else if (l && l.candidates.length) {
